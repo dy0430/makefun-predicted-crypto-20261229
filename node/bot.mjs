@@ -56,10 +56,17 @@ function mean(nums) { if (!nums || nums.length === 0) return 0; return nums.redu
 function dSig(f, s, sb) { if (!isFinite(f) || !isFinite(s) || !isFinite(sb)) return 0; return (f - s) / sb; }
 
 async function fetchJson(url, init = {}) {
-  const { method = "GET", headers = {} } = init;
-  const h = { "Content-Type": "application/json", ...headers };
-  const signal = AbortSignal.timeout(15000);
-  const r = await fetch(url, { method, headers: h, signal });
+  const { method = "GET", headers = {}, body } = init;
+  const h = { "Content-Type": "application/json", "Connection": "close", ...headers };
+  let r, lastErr;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const signal = AbortSignal.timeout(15000);
+      r = await fetch(url, { method, headers: h, signal, ...(body !== undefined ? { body } : {}) });
+      break;
+    } catch (e) { lastErr = e; await new Promise(res => setTimeout(res, 500 * (attempt + 1))); }
+  }
+  if (!r) throw lastErr;
   const txt = await r.text();
   if (r.ok) {
     const c = JSON.parse(txt);
@@ -149,7 +156,8 @@ async function runTick(st) {
   // bug 10: compute targets with per-symbol log
   const targets = {};
   for (const s of TRADE_SYMBOLS) {
-    const mr = await krakenTicker([s.replace("-", "/")]);
+    let mr;
+    try { mr = await krakenTicker([s.replace("-", "/")]); } catch (e) { console.error(`[bot] price skip ${s}: ${e.message}`); targets[s] = null; continue; }
     let m;
     try { m = getMid(mr, s.replace("-", "/")) } catch (e) { targets[s] = null; continue; }
     if (!isFinite(m) || m <= 0) { targets[s] = null; continue; }
@@ -175,7 +183,8 @@ async function runTick(st) {
   for (const s of TRADE_SYMBOLS) {
     const tv = targets[s];
     if (tv == null) continue;
-    const mr = await krakenTicker([s.replace("-", "/")]);
+    let mr;
+    try { mr = await krakenTicker([s.replace("-", "/")]); } catch (e) { console.error(`[bot] price skip ${s}: ${e.message}`); continue; }
     let mm;
     try { mm = getMid(mr, s.replace("-", "/")) } catch (e) { continue; }
     if (!isFinite(mm) || mm <= 0) continue;
@@ -191,9 +200,10 @@ async function runTick(st) {
 
   if (bs) {
     const s = bs;
-    const mr = await krakenTicker([s.replace("-", "/")]);
+    let mr;
+    try { mr = await krakenTicker([s.replace("-", "/")]); } catch (e) { console.error(`[bot] price skip ${s}: ${e.message}`); }
     let m;
-    try { m = getMid(mr, s.replace("-", "/")) } catch (e) { console.error(`[bot] price skip ${s}`); }
+    try { m = mr ? getMid(mr, s.replace("-", "/")) : null; } catch (e) { console.error(`[bot] price skip ${s}`); }
     if (!m) { console.log(`[bot] tick end accepted=${st.accepted} seq=${st.seq} ordersToday=${st.ordersToday}`); st.dayKey = dk; st.dayStartEquity = dse; st.haltedDay = hd; saveState(st); return st; }
     const held = posMap[s] ? posMap[s].qty : 0;
     const cv = held * m;
@@ -220,6 +230,7 @@ async function runTick(st) {
 
     // bug 7 & 8: Real order - seq=n; saveState BEFORE POST (so crash never reuses id)
     // bug 11: sell exact qtyText
+    const co = `mf1.${RACE_COMMIT8}.${n}`;
     const postBody = isBuy
       ? JSON.stringify({ symbol: s, asset_class: "crypto", side: "buy", type: "market", time_in_force: "gtc", notional: du.toFixed(2), client_order_id: co })
       : JSON.stringify({ symbol: s, asset_class: "crypto", side: "sell", type: "market", time_in_force: "gtc", qty: posMap[s].qtyText, client_order_id: co });
